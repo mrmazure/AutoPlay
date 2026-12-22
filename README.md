@@ -1,3 +1,3 @@
-Petit automate qui permet d'ajouter des chansons à une playlist et de les jouer dans l'ordre demandé. Parfait pour animer vos événements en extérieur sans logiciel.
+Automate de diffusion dans votre navigateur : fichiers, dossiers aléatoires et flux streaming s’enchaînent tout seuls. Éditeur de mix avec pré-écoute, décompte d’intro et points de mix CueRT automatiques. Parfait pour vos événements en extérieur.
 
 Essayer en ligne : https://radiotools.be/
