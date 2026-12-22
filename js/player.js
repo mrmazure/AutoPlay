@@ -1,4 +1,5 @@
 import { Queue } from "./queue.js";
+import { Loudness } from "./loudness.js";
 
 const FADE_MS = 1000;
 const STEP_MS = 50;
@@ -18,11 +19,13 @@ let previewDeviceId = null;
 let streamActive = false;
 let active = 0;
 let currentFile = null; // Objet (File / dossier-picked / item URL) de la piste à l'antenne
+let trackLoop = false; // boucle du titre en cours (bouton 🔁)
 let masterVol = 1;
 let ctx = null;
 let masterGain = null;
 let masterAnalyser = null;
 let pendingOutputDeviceId = null;
+const trackGains = new Map(); // platine → GainNode du volume égalisé
 const sourceNodes = new Map(); // Store MediaElementSources to avoid re-creation errors
 
 function getCtx() {
@@ -52,10 +55,24 @@ function connectPlayer(audioEl) {
     const context = getCtx();
     if (!sourceNodes.has(audioEl)) {
         const source = context.createMediaElementSource(audioEl);
-        source.connect(masterGain);
+        const trackGain = context.createGain();
+        source.connect(trackGain);
+        trackGain.connect(masterGain);
         sourceNodes.set(audioEl, source);
+        trackGains.set(audioEl, trackGain);
     }
 }
+
+// Volume égalisé du titre à l'antenne : immédiat au lancement, progressif si la
+// mesure arrive (ou si l'option change) pendant la lecture.
+function appliquerGain(progressif) {
+    if (!currentFile || currentFile._isUrl || !ctx) return;
+    const g = trackGains.get(players[active]).gain;
+    g.cancelScheduledValues(ctx.currentTime);
+    if (progressif) g.setTargetAtTime(Loudness.gain(currentFile), ctx.currentTime, 0.7);
+    else g.setValueAtTime(Loudness.gain(currentFile), ctx.currentTime);
+}
+document.addEventListener("trackanalysed", ev => { if (ev.detail.file === currentFile) appliquerGain(true); });
 
 export const setMasterVolume = (vol) => {
     masterVol = vol;
@@ -118,6 +135,13 @@ function observeSilence(player) {
         // Une piste suivante a déjà démarré (cette platine n'est plus à l'antenne) :
         // on arrête de surveiller → la piste sortante joue jusqu'à sa fin, sans fondu.
         if (players[active] !== player) return;
+
+        // Titre en boucle : ni fin de piste ni silence ne lancent le suivant.
+        if (trackLoop) {
+            silenceFrames = 0;
+            scheduleCheck();
+            return;
+        }
 
         if (player.duration && player.currentTime < 0.7 * player.duration) {
             scheduleCheck();
@@ -200,6 +224,8 @@ function playNext(manual = false) {
         return null;
     }
     currentFile = nextFile;
+    // La boucle ne concerne que la platine à l'antenne : la sortante doit se terminer.
+    players[active].loop = false;
 
     // --- Stream URL: use dedicated player, bypasses Web Audio (avoids CORS muting) ---
     if (nextFile._isUrl) {
@@ -241,6 +267,7 @@ function playNext(manual = false) {
     const nextPlayer = pickFreeDeck();
     nextPlayer.src = URL.createObjectURL(nextFile);
     nextPlayer.volume = 1;
+    nextPlayer.loop = trackLoop;
     nextPlayer.load();
 
     getCtx().resume().catch(() => { });
@@ -254,8 +281,9 @@ function playNext(manual = false) {
         }));
     };
 
-    nextPlayer.play().catch(console.warn);
     active = players.indexOf(nextPlayer);
+    appliquerGain(false);
+    nextPlayer.play().catch(console.warn);
 
     observeSilence(nextPlayer);
     return nextFile;
@@ -331,7 +359,7 @@ players.forEach(p => {
     p.addEventListener('timeupdate', () => {
         if (p !== players[active] || !p.duration) return;
         const pct = p.currentTime / p.duration;
-        if (typeof window.nextCuePct === 'number' && window.autoNext && pct >= window.nextCuePct) {
+        if (typeof window.nextCuePct === 'number' && window.autoNext && !trackLoop && pct >= window.nextCuePct) {
             window.nextCuePct = null; // prevent tick() in ui.js from double-firing
             advance(p);
         }
@@ -345,6 +373,14 @@ export const Player = {
     getCurrent: () => streamActive ? playerStream : players[active],
     getCurrentFile: () => currentFile,
     playNext: playNext,
+    // Tant que la boucle est active, le point NEXT est ignoré et le titre repart
+    // du début à la fin du fichier. Sans effet sur un flux.
+    refreshGain: () => appliquerGain(true),
+    isTrackLoop: () => trackLoop,
+    setTrackLoop(v) {
+        trackLoop = v;
+        players[active].loop = v;
+    },
     advance: advance
 };
 
@@ -430,6 +466,9 @@ async function playArrangement({ tracks, fromSec = 0, onTick, onEnd }) {
     if (previewDeviceId) await applyPreviewOutput(previewDeviceId);
 
     const end = Math.max(...usable.map(t => t.start + t.dur));
+    // Volume égalisé : ces lecteurs ne pouvant pas amplifier, on garde les écarts
+    // entre titres en ramenant le plus fort gain à 1.
+    const gainMax = Math.max(1, ...usable.map(t => Loudness.gain(t.file)));
     const state = { tracks: usable, onTick, onEnd, end, cancelled: false,
                     base: clampN(fromSec, 0, end), t0: performance.now() / 1000, needSeek: true, raf: null };
     arr = state;
@@ -462,7 +501,7 @@ async function playArrangement({ tracks, fromSec = 0, onTick, onEnd }) {
                     const fs = trk.start + trk.next;
                     if (playhead > fs) g = Math.max(0, 1 - (playhead - fs) / fade);
                 }
-                el.volume = clampN(g, 0, 1);
+                el.volume = clampN(g * Loudness.gain(trk.file) / gainMax, 0, 1);
             } else if (el.__trk === k) {
                 clearElement(el);
             }

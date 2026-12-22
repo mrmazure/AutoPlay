@@ -41,6 +41,7 @@
                     🔊 Par défaut
                 </button>
             </div>
+            <button id="norm-btn" class="audio-output-btn norm-btn" title="Normalisation audio : tous les titres sont diffusés au même niveau sonore (-14 LUFS). Cliquer pour activer ou désactiver.">Normalisation audio</button>
         </div>
     </header>
 
@@ -64,7 +65,7 @@
                             <line x1="9" y1="14" x2="15" y2="14"></line>
                         </svg>
                     </button>
-                    <button id="loop-playlist-btn" title="Conserver les fichiers après lecture (boucle)" class="icon-btn">
+                    <button id="loop-playlist-btn" title="Verrouiller la playlist : les fichiers restent dans la liste après lecture (rotation)" class="icon-btn">
                         <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2"
                             fill="none" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
@@ -99,6 +100,11 @@
 
             <ul id="queue"></ul>
 
+            <div id="planning" hidden>
+                <span id="planning-end" title="Heure de fin prévue de la playlist"></span>
+                <span id="planning-total"></span>
+            </div>
+
             <div id="playlist-io">
                 <button id="save-playlist-btn" class="pl-io-btn" title="Sauvegarder la playlist (ordre + points de mix) dans un fichier JSON">💾 Sauver</button>
                 <button id="load-playlist-btn" class="pl-io-btn" title="Charger une playlist depuis un fichier JSON">📂 Charger</button>
@@ -116,8 +122,8 @@
                     <button id="stop-end-btn" title="Activer/désactiver Auto next" class="control-btn toggle-btn">
                         <span class="icon">🔄</span> Auto next
                     </button>
-                    <button id="loop-btn" title="Mode Boucle – la liste d'attente tourne en rotation non-stop" class="control-btn toggle-btn">
-                        <span class="icon">🔁</span> Boucle
+                    <button id="loop-btn" title="Boucler la chanson en cours de lecture" aria-label="Boucler la chanson en cours de lecture" aria-pressed="false" class="control-btn toggle-btn">
+                        <span class="icon">🔁</span>
                     </button>
                     <button id="stop-btn" title="Stop" class="control-btn stop-btn">
                         <span class="icon">⏹</span> STOP
@@ -156,8 +162,8 @@
                     <!-- <div id="progress-bar"></div> -->
                 </div>
 
-                <!-- Décompte d'intro en sur-impression : ne prend pas de place -->
-                <div id="intro-countdown" hidden></div>
+                <!-- Décompte d'intro puis d'outro en sur-impression : ne prend pas de place -->
+                <div id="mix-countdown" hidden></div>
             </div>
 
             <div id="up-next">

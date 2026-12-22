@@ -2,11 +2,28 @@ export const Queue = (() => {
     let items = [];
     let loopMode = false;
 
-    // Pré-tire un fichier aléatoire dans un dossier (sans le consommer).
+    // Tirage sans répétition : tous les titres d'un dossier passent avant qu'un
+    // seul ne revienne, et un nouveau tour évite les derniers titres du précédent.
+    // Le suivi est partagé entre les copies d'un même dossier dans la playlist.
+    const tirages = new Map(); // clé dossier → { restants: Set(noms), recents: [noms] }
     const pickFrom = (folder) => {
         const files = folder._files;
         if (!files || !files.length) return null;
-        return files[Math.floor(Math.random() * files.length)];
+        const cle = folder.name + "|" + files.length;
+        if (!tirages.has(cle)) tirages.set(cle, { restants: new Set(), recents: [] });
+        const suivi = tirages.get(cle);
+        let choix = files.filter(f => suivi.restants.has(f.name));
+        if (!choix.length) {
+            choix = files;
+            suivi.restants = new Set(files.map(f => f.name));
+        }
+        const neufs = choix.filter(f => !suivi.recents.includes(f.name));
+        if (neufs.length) choix = neufs;
+        const file = choix[Math.floor(Math.random() * choix.length)];
+        suivi.restants.delete(file.name);
+        suivi.recents.push(file.name);
+        while (suivi.recents.length > Math.floor(files.length / 2)) suivi.recents.shift();
+        return file;
     };
 
     return {
@@ -62,6 +79,8 @@ export const Queue = (() => {
                 dup._dur = it._dur;
                 if (it._mix) dup._mix = { ...it._mix };
                 if (it._wave) dup._wave = it._wave;
+                // Résultat CueRT et mesures : mêmes données audio, inutile de les refaire.
+                ["_cuert", "_cuertLe", "_ancreMs", "_sonMs", "_tags", "_lufs", "_crete"].forEach(k => { if (it[k] !== undefined) dup[k] = it[k]; });
             }
             items.splice(idx + 1, 0, dup);
         },

@@ -1,45 +1,62 @@
+import { measureLoudness } from "./loudness.js";
+
 // Contexte de décodage partagé (évite de créer un AudioContext par appel).
 let decodeCtx = null;
-const getDecodeCtx = () => (decodeCtx ||= new (window.AudioContext || window.webkitAudioContext)());
+export const getDecodeCtx = () => (decodeCtx ||= new (window.AudioContext || window.webkitAudioContext)());
+
+// Courbe d'amplitude normalisée (0-1) sur `samples` points.
+function courbe(audioBuffer, samples) {
+    const rawData = audioBuffer.getChannelData(0); // Use first channel
+    const blockSize = Math.floor(rawData.length / samples);
+    const data = new Float32Array(samples);
+    for (let i = 0; i < samples; i++) {
+        let sum = 0;
+        for (let j = 0; j < blockSize; j++) {
+            sum += Math.abs(rawData[blockSize * i + j]);
+        }
+        data[i] = sum / blockSize;
+    }
+    const max = Math.max(...data);
+    return max > 0 ? data.map(v => v / max) : data;
+}
+
+// Un seul décodage (coûteux) donne tout : onde, durée et niveau sonore.
+// Émet « trackanalysed » { file } une fois les mesures posées sur le fichier.
+async function analyser(file, samples) {
+    try {
+        const buf = await getDecodeCtx().decodeAudioData(await file.arrayBuffer());
+        const { lufs, peak } = await measureLoudness(buf);
+        file._lufs = lufs;
+        file._crete = peak;
+        file._dur ||= buf.duration;
+        file._wave = courbe(buf, samples);
+    } catch (e) {
+        console.error("Waveform generation failed", e);
+        file._analyseKo = true;
+    }
+    document.dispatchEvent(new CustomEvent("trackanalysed", { detail: { file } }));
+}
+
+let aPrecharger = [], prechargement = false;
 
 export const Waveform = {
-    async generate(audioBlob, samples = 1000) {
-        if (!audioBlob) return null;
-        try {
-            const arrayBuffer = await audioBlob.arrayBuffer();
-            const audioContext = getDecodeCtx();
-            const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-
-            const rawData = audioBuffer.getChannelData(0); // Use first channel
-            const blockSize = Math.floor(rawData.length / samples);
-            const data = new Float32Array(samples);
-
-            for (let i = 0; i < samples; i++) {
-                let sum = 0;
-                for (let j = 0; j < blockSize; j++) {
-                    sum += Math.abs(rawData[blockSize * i + j]);
-                }
-                data[i] = sum / blockSize;
-            }
-
-            // Normalize
-            const max = Math.max(...data);
-            const normalized = max > 0 ? data.map(v => v / max) : data;
-
-            return normalized;
-        } catch (e) {
-            console.error("Waveform generation failed", e);
-            return null;
-        }
-    },
-
-    // Génère puis met en cache la forme d'onde sur l'objet fichier (file._wave).
+    // Analyse le fichier une seule fois (résultat gardé sur l'objet fichier).
     async getCached(file, samples = 800) {
         if (!file || file._isUrl) return null;
-        if (file._wave) return file._wave;
-        const wave = await this.generate(file, samples);
-        if (wave) file._wave = wave;
-        return wave;
+        if (!file._wave) {
+            file._analyse ||= analyser(file, samples).finally(() => { file._analyse = null; });
+            await file._analyse;
+        }
+        return file._wave || null;
+    },
+    // Analyse à l'avance les prochains titres, un par un (gourmand en mémoire).
+    async precharger(files) {
+        aPrecharger = files;
+        if (prechargement) return;
+        prechargement = true;
+        let f;
+        while ((f = aPrecharger.find(x => !x._wave && !x._analyseKo))) await this.getCached(f);
+        prechargement = false;
     }
 };
 

@@ -1,4 +1,4 @@
-const CACHE = 'radiobox-autoplay-v6';
+const CACHE = 'radiobox-autoplay-v8';
 const SHELL = [
   '/',
   '/index.html',
@@ -14,7 +14,10 @@ const SHELL = [
   '/js/audio-output.js',
   '/js/mix-editor.js',
   '/js/playlist-io.js',
-  '/js/fs-access.js'
+  '/js/fs-access.js',
+  '/js/cuert.js',
+  '/js/tags.js',
+  '/js/loudness.js'
 ];
 
 self.addEventListener('install', e => {

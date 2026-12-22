@@ -184,7 +184,7 @@ body {
     padding: 10px 12px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 7px;
     cursor: grab;
     transition: transform 0.1s, background-color 0.2s;
 }
@@ -226,8 +226,68 @@ body {
     text-overflow: ellipsis;
 }
 
+/* Cases des chiffres (voir ecrire() dans ui.js) : pixels entiers, jamais de décalage */
+.chiffre,
+.sep {
+    display: inline-block;
+    width: 8px;
+    text-align: center;
+}
+
+.sep {
+    width: 4px;
+}
+
+.qi-points .chiffre {
+    width: 7px;
+}
+
+/* Points de mix du titre en attente */
+.qi-points {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 7px;
+    font-size: 0.7rem;
+    font-weight: 600;
+}
+
+.qi-points:empty {
+    display: none;
+}
+
+.qi-point {
+    white-space: nowrap;
+}
+
+.qi-point.intro {
+    color: var(--success);
+}
+
+.qi-point.outro {
+    color: #f87171;
+}
+
+.qi-point.next {
+    color: #a5b4fc;
+}
+
 .queue-folder .folder-pick {
     color: #86efac;
+}
+
+/* Titre présent dans la base CueRT */
+.cuert-badge {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    line-height: 18px;
+    border-radius: 50%;
+    background-color: rgba(34, 197, 94, 0.18);
+    color: var(--success);
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-align: center;
+    cursor: help;
 }
 
 .mix-item-btn {
@@ -282,9 +342,10 @@ body {
 }
 
 .duration {
+    flex: none;
+    white-space: nowrap;
     font-size: 0.8rem;
     color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
 }
 
 .play-item-btn,
@@ -704,6 +765,56 @@ body {
 }
 
 /* --- Sauvegarde / chargement playlist --- */
+/* Heure de passage prévue */
+.eta {
+    flex: none;
+    width: 58px; /* fixe : le titre à côté ne bouge jamais */
+    white-space: nowrap;
+    overflow: hidden;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+#planning {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+    font-size: 0.8rem;
+    font-weight: 600;
+    white-space: pre;
+    flex: none;
+}
+
+#planning[hidden] {
+    display: none;
+}
+
+#planning-total {
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+/* Normalisation audio active */
+.norm-btn.active {
+    background-color: rgba(99, 102, 241, 0.2);
+    border-color: var(--accent);
+    color: #a5b4fc;
+}
+
+/* Fenêtre étroite : le bouton de normalisation reste visible en entier */
+@media (max-width: 1150px) {
+    #top-header .subtitle {
+        display: none;
+    }
+
+    .output-group .audio-output-btn {
+        max-width: 130px;
+    }
+}
+
 #playlist-io {
     display: flex;
     gap: 8px;
@@ -764,8 +875,8 @@ body {
     color: #38bdf8;
 }
 
-/* --- Décompte d'intro --- */
-#intro-countdown {
+/* --- Décompte d'intro / outro --- */
+#mix-countdown {
     position: absolute;
     top: 14px;
     right: 18px;
@@ -781,11 +892,21 @@ body {
     letter-spacing: 0.03em;
 }
 
-#intro-countdown[hidden] {
+#mix-countdown[hidden] {
     display: none;
 }
 
-#intro-countdown.blink {
+#mix-countdown.outro {
+    /* Affiché presque toute la chanson : tient au-dessus du titre, sans le couvrir */
+    top: 10px;
+    padding: 3px 14px;
+    font-size: 1.35rem;
+    background-color: rgba(56, 189, 248, 0.15);
+    border-color: #38bdf8;
+    color: #38bdf8;
+}
+
+#mix-countdown.blink {
     background-color: rgba(239, 68, 68, 0.18);
     border-color: var(--danger);
     color: var(--danger);
@@ -1103,4 +1224,4 @@ body {
 .me-ok:hover {
     background: var(--accent-hover);
     border-color: var(--accent-hover);
-}
+}

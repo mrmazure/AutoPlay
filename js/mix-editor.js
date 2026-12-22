@@ -10,7 +10,8 @@
  *  - le marqueur « Start Next » (bleu) se déplace aussi directement.
  *
  * Points mémorisés en secondes sur l'objet fichier joué :
- *   file._mix = { intro: <sec|null>, next: <sec|null> }
+ *   file._mix = { intro: <sec|null>, next: <sec|null>, fadeOut: <sec>,
+ *                 introPerso, nextPerso: <bool> réglé à la main (prioritaire sur CueRT) }
  *  - intro : fin de l'intro (talk-over)
  *  - next  : instant où la piste suivante démarre (Start Next)
  */
@@ -95,7 +96,9 @@ function getDuration(file) {
 
 // Auto ne calcule QUE le point Start Next (fondu de sortie). L'intro est
 // laissée à l'utilisateur : sa détection automatique est trop peu fiable.
+// Si CueRT connaît le point NEXT, il est préféré à la détection.
 function autoRow(row) {
+    if (row.file._cuert?.next != null) { row.next = row.file._cuert.next; return; }
     if (!row.wave || !row.dur) return;
     row.next = detectFadeOutCue(row.wave) * row.dur;
 }
@@ -526,6 +529,7 @@ export async function openMixEditor(index) {
         // Pas de détection automatique de l'intro (trop peu fiable) : défaut = 0.
         r.intro = m && m.intro != null ? m.intro : 0;
         r.next = m && m.next != null ? m.next : (r.wave ? detectFadeOutCue(r.wave) * r.dur : r.dur);
+        r.introInit = r.intro; r.nextInit = r.next; // pour repérer les réglages manuels
         r.fadeOut = m && m.fadeOut != null ? m.fadeOut : 0;   // 0 = pas de fondu (défaut)
     }));
     if (!overlay) return; // fermé entre-temps
@@ -583,7 +587,16 @@ export async function openMixEditor(index) {
 
     // Enregistre les points de mix courants sur les objets fichier.
     const commitMix = () => rows.forEach(row => {
-        row.file._mix = { intro: row.intro, next: row.next, fadeOut: row.fadeOut || 0 };
+        const mix = row.file._mix ||= { intro: null, next: null };
+        const cue = row.file._cuert;
+        ["intro", "next"].forEach(p => {
+            if (row[p] !== row[p + "Init"]) {
+                mix[p] = row[p];
+                // Réglé à la main : prioritaire sur CueRT (sauf retour au point CueRT).
+                mix[p + "Perso"] = row[p] !== cue?.[p];
+            } else if (mix[p] == null) mix[p] = row[p];
+        });
+        mix.fadeOut = row.fadeOut || 0;
         document.dispatchEvent(new CustomEvent("mixupdated", { detail: { file: row.file } }));
     });
 
