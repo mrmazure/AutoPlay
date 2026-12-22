@@ -6,12 +6,11 @@
  * minute et par IP) est donc propre à chacun. L'audio n'est jamais envoyé, seuls
  * l'artiste, le titre, l'ISRC et la durée le sont.
  *
- *  - Cuert.surveiller(items) : à chaque rendu de la file. Interroge les titres
- *    encore inconnus (par lots) et rafraîchit celui qui passe en tête de file.
- *    Les requêtes sont comptées : l'hébergeur de CueRT bloque vite les appels
- *    répétés. Chaque lot est donc complété avec d'autres titres des dossiers,
- *    pour que les prochains tirages aléatoires aient déjà leurs points.
- *  - Cuert.auDemarrage(file) : quand un titre passe à l'antenne.
+ *  - Cuert.surveiller(items) : à chaque rendu de la file.
+ *  - Cuert.auDemarrage(file) : quand un titre passe à l'antenne (prioritaire).
+ *
+ * Les titres sont demandés un par un, dans l'ordre de la file, avec CADENCE_MS
+ * entre deux appels. Pour un dossier, seul le titre tiré est demandé.
  *
  * Résultat, posé sur l'objet fichier :
  *   file._cuert = { intro, refrain, outro, next, suggestion } en secondes DANS le
@@ -19,18 +18,20 @@
  *   file._mix   = points appliqués, sauf ceux réglés à la main (introPerso /
  *                 nextPerso), qui restent prioritaires.
  * Chaque changement émet l'événement « cuertupdated » { file }.
- * Un échec (hors-ligne, quota) ne bloque jamais la lecture : on réessaie plus tard.
+ * Un échec (hors-ligne, quota, fichier illisible) ne bloque jamais la lecture et
+ * n'est jamais pris pour une absence de la base : le titre est redemandé plus tard.
  */
 
 import { getDecodeCtx } from "./waveform.js";
 import { lireTags, lireNomFichier } from "./tags.js";
 
-const API = "https://cuert.radiotools.be/api/v1/correspondance";
-const LOT = 25;                    // fichiers par requête (2 éléments max chacun, 50 permis)
+const API = "https://cuert.radiotools.be/api/v1/";
+const CADENCE_MS = 1500;           // entre deux appels (quota : 60 par minute)
 const TOLERANCE_MS = 3000;         // écart de durée admis, comme l'API
+const FIN_COUPEE_MS = 20000;       // les titres « suggestion » sont chronométrés sans leur toute fin
 const SILENCE_MAX_MS = 30000;      // silence (début + fin) au-delà duquel c'est une autre version
 const FRAIS_MS = 10 * 60e3;        // âge maximal des points en tête de file et à l'antenne
-const REESSAI_MS = [5e3, 15e3, 60e3]; // attentes successives après un échec
+const REESSAI_MS = [5e3, 15e3, 60e3, 10 * 60e3]; // attentes successives après un échec
 const DELAI_MS = 10e3;
 const POINTS = ["intro", "refrain", "outro", "next"];
 
@@ -83,20 +84,15 @@ function ancreMs(canaux, frequence) {
 const canauxDe = buf => Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
 const decoder = async blob => getDecodeCtx().decodeAudioData(await blob.arrayBuffer());
 
-// Décodage complet (coûteux) : ancre + durée réelle du son. Mémorisé.
+// Décodage complet (coûteux) : ancre + durée réelle du son. Mémorisé si réussi.
 async function mesurerSon(file) {
     if (file._sonMs != null) return;
-    try {
-        const buf = await decoder(file);
-        const canaux = canauxDe(buf);
-        file._ancreMs = ancreMs(canaux, buf.sampleRate) ?? 0;
-        let fin = buf.length - 1;
-        while (fin > 0 && !canaux.some(c => Math.abs(c[fin]) > SEUIL)) fin--;
-        file._sonMs = fin / buf.sampleRate * 1000 - file._ancreMs;
-    } catch (_) {
-        file._ancreMs ??= 0;
-        file._sonMs = 0;
-    }
+    const buf = await decoder(file);
+    const canaux = canauxDe(buf);
+    file._ancreMs = ancreMs(canaux, buf.sampleRate) ?? 0;
+    let fin = buf.length - 1;
+    while (fin > 0 && !canaux.some(c => Math.abs(c[fin]) > SEUIL)) fin--;
+    file._sonMs = fin / buf.sampleRate * 1000 - file._ancreMs;
 }
 
 // L'ancre est au début : le premier Mo d'audio suffit presque toujours.
@@ -127,30 +123,61 @@ async function dureeCompatible(file, morceau) {
     const ecart = file._dur * 1000 - morceau.duree_ms;
     if (Math.abs(ecart) <= TOLERANCE_MS) return true;
     if (ecart < 0 || ecart > SILENCE_MAX_MS) return false;
+    if (morceau.source === "suggestion" && ecart <= FIN_COUPEE_MS) return true;
     // Fichier plus long : même version avec du silence autour, ou autre version ?
     await mesurerSon(file);
     return Math.abs(file._sonMs - morceau.duree_ms) <= TOLERANCE_MS;
 }
 
-async function choisir(file, reponses) {
-    for (const { element, resultat } of reponses) {
-        if (!resultat) continue;
-        const candidats = [];
-        if (resultat.morceau) candidats.push({ m: resultat.morceau, sur: resultat.methode !== "titre_duree" });
-        (resultat.autres || []).forEach(m => candidats.push({ m, sur: false }));
-        for (const { m, sur } of candidats) {
-            if (!sur && !memeArtiste(element.artiste || "", m.artiste)) continue;
-            if (await dureeCompatible(file, m)) return m;
-        }
+async function choisir(file, element, resultat) {
+    const candidats = [];
+    if (resultat.morceau) candidats.push({ m: resultat.morceau, sur: resultat.methode !== "titre_duree" });
+    (resultat.autres || []).forEach(m => candidats.push({ m, sur: false }));
+    for (const { m, sur } of candidats) {
+        if (!sur && !memeArtiste(element.artiste || "", m.artiste)) continue;
+        if (await dureeCompatible(file, m)) return m;
     }
+    return null;
+}
+
+// ── Recherche libre (secours) ───────────────────────────────────────────────
+// « correspondance » exige le même artiste à la lettre près : « ACDC » n'y trouve
+// pas « AC DC », ni « Alex Germys » « Alex Germys & KLIL ». On compare donc ici.
+
+const titreNu = t => t.replace(/[([].*?[)\]]/g, " ").replace(/\s(feat|ft)\b.*$/i, "");
+const sansAnnee = t => t.replace(/(\S)\s+(19|20)\d\d\s*$/, "$1"); // « Darkside 2018 »
+const colle = t => mots(t).join("");
+const versionDe = t => (t.match(/\b(live|remix|acoustic|acoustique|karaoke|instrumental|cover)\b/i)?.[1] || "").toLowerCase();
+
+function artisteProche(a, b) {
+    const ma = mots(a), mb = mots(b), ca = ma.join(""), cb = mb.join("");
+    if (!ca || !cb) return false;
+    return ca === cb || ma.every(m => mb.includes(m)) || mb.every(m => ma.includes(m));
+}
+
+async function rechercher(file, { artiste, titre }) {
+    const nu = titreNu(titre), court = sansAnnee(nu);
+    const q = mots(court).join(" ");
+    if (!artiste || q.length < 2) return null;
+    let rep = await interroger("recherche", { q: q.slice(0, 200) });
+    if (rep.total > rep.par_page) { // titre trop courant : on précise l'artiste
+        rep = await interroger("recherche", { q: (mots(artiste).join(" ") + " " + q).slice(0, 200) });
+    }
+    const ecart = m => Math.abs(file._dur * 1000 - m.duree_ms);
+    const candidats = (rep.resultats || []).filter(m =>
+        [colle(nu), colle(court)].includes(colle(titreNu(m.titre)))
+        && versionDe(titre) === versionDe(m.titre + " " + (m.version || ""))
+        && artisteProche(artiste, m.artiste)).sort((a, b) => ecart(a) - ecart(b));
+    for (const m of candidats) if (await dureeCompatible(file, m)) return m;
     return null;
 }
 
 // ── Requête ─────────────────────────────────────────────────────────────────
 
+// Recherches possibles pour un fichier : d'après ses tags, puis d'après son nom.
 async function elementsDe(file) {
     const d = await duree(file);
-    if (!d) return [];
+    if (!d) throw new Error("durée illisible");
     const tags = file._tags ||= await lireTags(file);
     const duree_ms = Math.round(d * 1000);
     const elements = [];
@@ -169,23 +196,27 @@ async function elementsDe(file) {
     return elements;
 }
 
-async function interroger(elements) {
-    const rep = await fetch(API, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ elements }),
-        signal: AbortSignal.timeout(DELAI_MS)
-    });
-    if (!rep.ok) {
-        const err = new Error("CueRT HTTP " + rep.status);
-        err.attente = (+rep.headers.get("Retry-After") || 0) * 1000;
-        // Requête refusée telle quelle : inutile de la renvoyer à l'identique.
-        err.definitif = [400, 413, 415].includes(rep.status);
+const pause = ms => new Promise(res => setTimeout(res, ms));
+let dernierAppel = 0;
+
+async function interroger(adresse, parametres) {
+    await pause(Math.max(0, dernierAppel + CADENCE_MS - Date.now()));
+    dernierAppel = Date.now();
+    try {
+        const rep = await fetch(API + adresse + "?" + new URLSearchParams(parametres), { signal: AbortSignal.timeout(DELAI_MS) });
+        if (rep.status === 400) return {}; // recherche refusée telle quelle : inutile d'insister
+        if (!rep.ok) {
+            const err = new Error("HTTP " + rep.status);
+            err.attente = (+rep.headers.get("Retry-After") || 0) * 1000;
+            throw err;
+        }
+        const json = await rep.json();
+        if (!json.ok) throw new Error(json.erreur?.code);
+        return json.donnees;
+    } catch (err) {
+        err.service = true; // panne du service, et non du fichier
         throw err;
     }
-    const json = await rep.json();
-    if (!json.ok) throw new Error("CueRT " + json.erreur?.code);
-    return json.donnees.resultats;
 }
 
 function appliquer(file, morceau) {
@@ -210,65 +241,68 @@ function appliquer(file, morceau) {
     }
 }
 
-async function traiter(files) {
-    const parFichier = await Promise.all(files.map(async file => ({ file, elements: await elementsDe(file) })));
-    const envoi = [];
-    parFichier.forEach(({ elements }) => elements.forEach(el => { el.ref = "p" + envoi.length; envoi.push(el); }));
-    let resultats = {};
-    if (envoi.length) {
-        try {
-            resultats = await interroger(envoi);
-        } catch (err) {
-            if (!err.definitif) throw err;
-            console.warn(err.message);
-        }
+async function traiter(file) {
+    let morceau = null;
+    const elements = await elementsDe(file);
+    for (const element of elements) {
+        morceau = await choisir(file, element, await interroger("correspondance", element));
+        if (morceau) break;
     }
-    // L'un après l'autre : le décodage audio est gourmand en mémoire.
-    for (const { file, elements } of parFichier) {
-        const morceau = await choisir(file, elements.map(element => ({ element, resultat: resultats[element.ref] })));
-        if (morceau) await mesurerAncre(file, file._tags.debutAudio);
-        appliquer(file, morceau);
+    for (const element of elements) {
+        if (morceau) break;
+        morceau = await rechercher(file, element);
     }
+    if (morceau) await mesurerAncre(file, file._tags.debutAudio);
+    appliquer(file, morceau);
 }
 
 // ── File de vérification ────────────────────────────────────────────────────
 
-const enAttente = new Set();
-let enCours = false, minuterie = null, pauseJusqua = 0, echecs = 0;
+let titres = [];    // fichiers de la playlist, dans l'ordre
 let antenne = null; // titre en cours de lecture
-let reserve = [];   // autres titres des dossiers en file, pour compléter les lots
-
-function noterEchec(err) {
-    const attente = err.attente || REESSAI_MS[Math.min(echecs++, REESSAI_MS.length - 1)];
-    pauseJusqua = Date.now() + attente;
-    console.warn(`CueRT indisponible (${err.message}), nouvel essai dans ${Math.round(attente / 1000)} s`);
-}
-
-function planifier(delai) {
-    if (minuterie || enCours) return;
-    minuterie = setTimeout(vider, Math.max(delai, pauseJusqua - Date.now()));
-}
-
-async function vider() {
-    minuterie = null;
-    enCours = true;
-    const lot = [...enAttente].slice(0, LOT);
-    for (const f of reserve) {
-        if (!lot.length || lot.length >= LOT) break;
-        if (!f._cuertLe && !lot.includes(f)) lot.push(f);
-    }
-    try {
-        await traiter(lot);
-        lot.forEach(f => enAttente.delete(f));
-        echecs = 0;
-    } catch (err) {
-        noterEchec(err);
-    }
-    enCours = false;
-    if (enAttente.size) planifier(200);
-}
+let enCours = false, minuterie = null, pauseJusqua = 0, echecs = 0;
 
 const age = file => Date.now() - (file._cuertLe || 0);
+const attenteApres = n => REESSAI_MS[Math.min(n, REESSAI_MS.length) - 1];
+
+// Titres à demander : jamais vérifiés, ou points trop vieux pour l'antenne et le suivant.
+function aVerifier() {
+    return [...new Set([antenne, ...titres])].filter(f => f instanceof Blob
+        && (!f._cuertLe || ((f === antenne || f === titres[0]) && age(f) > FRAIS_MS)));
+}
+
+function planifier() {
+    clearTimeout(minuterie);
+    const files = aVerifier();
+    if (enCours || !files.length) return;
+    const pret = Math.min(...files.map(f => f._cuertApres || 0));
+    minuterie = setTimeout(verifierSuivant, Math.max(150, pret - Date.now(), pauseJusqua - Date.now()));
+}
+
+async function verifierSuivant() {
+    const file = aVerifier().find(f => (f._cuertApres || 0) <= Date.now());
+    if (file) {
+        enCours = true;
+        try {
+            await traiter(file);
+            echecs = file._cuertEchecs = 0;
+        } catch (err) {
+            // Service en panne : tout attend. Fichier en cause : lui seul attend.
+            let attente;
+            if (err.service) {
+                attente = err.attente || attenteApres(Math.min(++echecs, 3));
+                pauseJusqua = Date.now() + attente;
+            } else {
+                attente = attenteApres(file._cuertEchecs = (file._cuertEchecs || 0) + 1);
+                file._cuertApres = Date.now() + attente;
+            }
+            console.warn(`CueRT : ${file.name} (${err.message}), nouvel essai dans ${Math.round(attente / 1000)} s`);
+        }
+        enCours = false;
+    }
+    planifier();
+}
+
 // Fichier réellement jouable derrière un élément de la file (null : flux, à recharger).
 const fichierDe = item => {
     const f = item?._isFolder ? item._picked : item;
@@ -277,31 +311,12 @@ const fichierDe = item => {
 
 export const Cuert = {
     surveiller(items) {
-        const presents = new Set(items.map(fichierDe).filter(Boolean));
-        // Un titre retiré de la file avant d'avoir été vérifié n'est plus à chercher.
-        if (!enCours) enAttente.forEach(f => { if (!presents.has(f) && f !== antenne) enAttente.delete(f); });
-        reserve = items.flatMap(it => it._isFolder ? it._files : []);
-        const suivant = fichierDe(items[0]);
-        presents.forEach(f => {
-            if (!f._cuertLe || (f === suivant && age(f) > FRAIS_MS)) enAttente.add(f);
-        });
-        if (enAttente.size) planifier(150);
+        titres = items.map(fichierDe).filter(Boolean);
+        planifier();
     },
-    // À l'antenne : prioritaire, sans attendre le tour des autres titres.
-    async auDemarrage(file) {
+    auDemarrage(file) {
         antenne = file;
-        if (!(file instanceof Blob) || age(file) < FRAIS_MS) return;
-        if (Date.now() >= pauseJusqua) {
-            enAttente.delete(file); // évite de le demander deux fois
-            try {
-                return await traiter([file]);
-            } catch (err) {
-                noterEchec(err);
-            }
-        }
-        // Service indisponible : réessayé avec les autres, s'il est encore à l'antenne.
-        if (file === antenne) enAttente.add(file);
-        if (enAttente.size) planifier(200);
+        planifier();
     },
     // Icône ✓ de la playlist (null si le titre n'est pas dans la base).
     badge(item) {

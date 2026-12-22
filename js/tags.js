@@ -160,10 +160,11 @@ export async function lireTags(file) {
     return { artiste: res.artiste || "", titre: res.titre || "", isrc: res.isrc || "", debutAudio: res.debutAudio || 0 };
 }
 
-// « 01 - Artiste - Titre.mp3 » → { artiste, titre } ; null si le nom n'a pas cette forme.
+// « 01 - 1982 - Artiste - Titre.mp3 » → { artiste, titre } (n° et année facultatifs) ; null si le nom n'a pas cette forme.
 export function lireNomFichier(nom) {
-    const parts = nom.replace(/\.[^.]+$/, "").replace(/_/g, " ").split(/\s+[-–—]\s+/).map(s => s.trim()).filter(Boolean);
+    const parts = nom.replace(/\.[^.]+$/, "").replace(/_/g, " ").split(/\s+(?:[-–—]\s+)+/).map(s => s.trim()).filter(Boolean);
     if (parts.length > 2 && /^\d{1,3}$/.test(parts[0])) parts.shift();
+    if (parts.length > 2 && /^(19|20)\d\d$/.test(parts[0])) parts.shift();
     if (parts.length < 2) return null;
     const artiste = parts[0].replace(/^\d{1,3}\s*[.)]\s*/, "");
     return { artiste, titre: parts.slice(1).join(" - ") };
